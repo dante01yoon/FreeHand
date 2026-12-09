@@ -129,6 +129,26 @@ def test_late_capability_reply_does_not_override_explicit_theme():
     monitor.close()
 
 
+def test_scheme_notification_checks_actual_background_before_switching():
+    original = Vt100Parser(lambda key: None)
+    inp, output, changes = SimpleNamespace(vt100_parser=original), Output(), []
+    monitor = TerminalTheme(inp, output, changes.append)
+    monitor.set_auto(True)
+    inp.vt100_parser.feed("\x1b[?2031;2$y")
+    # A static dark terminal (e.g. Ghostty with background = #0d1117) can report light scheme 997;2n.
+    inp.vt100_parser.feed("\x1b[?997;2n")
+    assert changes == []
+    assert output.writes[-1] == "\x1b]11;?\x1b\\"
+    inp.vt100_parser.feed("\x1b]11;rgb:0d0d/1111/1717\x1b\\")
+    assert changes == ["dark"]
+    # When the background actually turns light, the OSC 11 recheck switches the palette to light.
+    inp.vt100_parser.feed("\x1b[?997;2n")
+    assert output.writes[-1] == "\x1b]11;?\x1b\\"
+    inp.vt100_parser.feed("\x1b]11;rgb:ffff/ffff/ffff\x1b\\")
+    assert changes == ["dark", "light"]
+    monitor.close()
+
+
 def configure(tmp_path, theme="auto", api_base="http://127.0.0.1:1"):
     session.save_setting("auth", "none")
     session.save_setting("api_base", api_base)
