@@ -770,3 +770,16 @@ def test_wide_markdown_table_keeps_full_link_urls_intact_in_narrow_terminal():
     assert any(url_rich in line and "│" not in line for line in lines)
     assert sum(url_py in line for line in lines) == 1
     assert "Python docs" in joined and "Rich docs" in joined
+
+
+def test_a_table_link_that_is_its_own_address_is_shown_once():
+    url = "https://example.com/a/very/long/path/that%20keeps/going"
+    table = ("| File | Mail | Site | Label |\n| --- | --- | --- | --- |\n"
+             f"| [src/a b.py](src/a%20b.py) | <me@x.org> | <{url}> | [app](app/main.py) |\n\n"
+             "Then [app/main.py](app/main.py) and [docs](https://x.dev).\n")
+    console = Console(width=60)
+    shown = "".join(s.text for s in console.render(ui.Md(table)))
+    lines = [line.rstrip() for line in shown.splitlines() if line.strip()]
+    row = [cell.strip() for cell in lines[3].strip("│").split("│")]
+    assert row == ["src/a b.py", "me@x.org", "[1]", "app [2]"]
+    assert lines[5:] == [f"[1] {url}", "[2] app/main.py", "Then app/main.py and docs (https://x.dev)."]
