@@ -16,6 +16,9 @@ import pytest
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.layout import FormattedTextControl, Window
+from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+from prompt_toolkit.layout.screen import Screen, WritePosition
 from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.output.plain_text import PlainTextOutput
 from prompt_toolkit.utils import get_cwidth
@@ -338,7 +341,10 @@ def test_wrap_keeps_emoji_sequences_whole_and_within_width():
     assert tui.wrap(f"aaaaa {heart} b", 7) == ["aaaaa", f"{heart} b"]        # the same width where words are joined
     flags = tui.wrap(flag * 5, 7)
     assert "".join(flags) == flag * 5 and all(line == flag * (len(line) // 2) for line in flags), flags
-    assert tui.wrap(f"{family}{family}x", 1) == [family, family, "x"]        # wider than the line: still one per line
+    # wider than a whole line: cut between its characters, or the window would cut off the end
+    assert tui.wrap(f"{family}x", 1) == ["👨\u200d", "👩\u200d", "👧", "x"]
+    assert tui.wrap(f"{heart}x", 1) == [heart, "x"]
+    assert tui.wrap("❤\ufe0f\u200d🔥a", 2) == ["❤\ufe0f\u200d", "🔥", "a"]
 
 
 def test_a_picker_keeps_emoji_sequences_whole():
@@ -347,6 +353,16 @@ def test_a_picker_keeps_emoji_sequences_whole():
                                  subtitle=f"abcdef{coder}ABC"))
     assert any(coder in line for line in text.split("\n")), text
     assert f"{heart} Yes" in text                                    # a label that fits stays on its row
+
+
+def test_a_picker_draws_all_of_an_emoji_sequence_wider_than_the_window():
+    kiss = "👩🏽\u200d❤\ufe0f\u200d💋\u200d👨🏻X"
+    body = tui.picker_body("Run?", [("Yes", "")], [0], 0, 10, subtitle=kiss)
+    screen = Screen()
+    Window(FormattedTextControl(body), wrap_lines=False).write_to_screen(
+        screen, MouseHandlers(), WritePosition(0, 0, 10, 8), "", True, None)
+    drawn = "".join(screen.data_buffer[y][x].char for y in range(8) for x in range(10))
+    assert [ch for ch in kiss if get_cwidth(ch) and ch not in drawn] == [], drawn
 
 
 def test_a_secret_is_typed_unseen_and_a_wait_can_be_given_up():
