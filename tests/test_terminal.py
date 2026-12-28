@@ -328,6 +328,27 @@ def test_wrap_keeps_wide_characters_within_width_and_combining_marks_with_their_
     assert tui.wrap("한글", 1) == ["한", "글"]                        # too narrow for one: still one per line
 
 
+def test_wrap_keeps_emoji_sequences_whole_and_within_width():
+    coder, heart, flag, family = "👩\u200d💻", "❤\ufe0f", "🇰🇷", "👨\u200d👩\u200d👧"
+    # prompt_toolkit counts each part of a joined emoji: a line longer than that is cut off by the picker's window
+    wrapped = tui.wrap(f"abcdef{coder}ABC", 8)
+    assert "".join(wrapped) == f"abcdef{coder}ABC" and any(coder in line for line in wrapped), wrapped
+    assert all(get_cwidth(line) <= 8 for line in wrapped), wrapped
+    assert tui.wrap(f"abcdef{heart}ABC", 8) == [f"abcdef{heart}", "ABC"]     # drawn in 2 cells, counted as 1
+    assert tui.wrap(f"aaaaa {heart} b", 7) == ["aaaaa", f"{heart} b"]        # the same width where words are joined
+    flags = tui.wrap(flag * 5, 7)
+    assert "".join(flags) == flag * 5 and all(line == flag * (len(line) // 2) for line in flags), flags
+    assert tui.wrap(f"{family}{family}x", 1) == [family, family, "x"]        # wider than the line: still one per line
+
+
+def test_a_picker_keeps_emoji_sequences_whole():
+    coder, heart = "👩\u200d💻", "❤\ufe0f"
+    text = plain(tui.picker_body("Run?", [(f"{heart} Yes", ""), ("No", "")], [0, 1], 0, 10,
+                                 subtitle=f"abcdef{coder}ABC"))
+    assert any(coder in line for line in text.split("\n")), text
+    assert f"{heart} Yes" in text                                    # a label that fits stays on its row
+
+
 def test_a_secret_is_typed_unseen_and_a_wait_can_be_given_up():
     def ask(keys):
         shown = io.StringIO()
