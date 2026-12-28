@@ -783,3 +783,13 @@ def test_a_table_link_that_is_its_own_address_is_shown_once():
     row = [cell.strip() for cell in lines[3].strip("│").split("│")]
     assert row == ["src/a b.py", "me@x.org", "[1]", "app [2]"]
     assert lines[5:] == [f"[1] {url}", "[2] app/main.py", "Then app/main.py and docs (https://x.dev)."]
+
+
+def test_a_link_in_a_table_cell_leaves_the_style_of_the_text_after_it_alone():
+    table = ("| A | B |\n| --- | --- |\n| **start [label](https://x.org) finish** plain | [one](https://y.org) |\n"
+             "| next | row |\n\nbelow\n")
+    console = Console(force_terminal=True, width=70)
+    bold = {word: bool(seg.style and seg.style.bold)
+            for seg in console.render(ui.Md(table)) for word in seg.text.split()}
+    assert {w: bold[w] for w in ("start", "finish", "plain", "next", "row", "below")} == {
+        "start": True, "finish": True, "plain": False, "next": False, "row": False, "below": False}
