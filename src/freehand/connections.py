@@ -11,7 +11,7 @@ import uuid
 import urllib.error
 
 from freehand import session
-from freehand.runtime import auth, providers
+from freehand.runtime import auth, osutil, providers
 from freehand.workbench import WorkbenchError, endpoint, require, validate_advanced
 
 
@@ -38,7 +38,7 @@ def identity(config: dict) -> tuple:
     mode = config.get("auth") or "auto"
     if mode == "auto" and (name != providers.RESPONSES or base != prov.api_base.rstrip("/")):
         mode = "api_key"
-    return (name, base, config.get("api_key_env") or prov.api_key_env, mode,
+    return (name, base, providers.key_env(config, prov) or "", mode,
             config.get("gateway"))
 
 
@@ -99,7 +99,7 @@ def credential(config: dict) -> dict:
     if mode == "google":                                    # Vertex AI: the Google Cloud sign-in, never a saved key
         ready = auth.google_problem() is None
         return {"source": "sign-in" if ready else "", "variable": "", "ready": ready, "saved": False}
-    env = (config.get("gateway") or {}).get("api_key_env") or config.get("api_key_env") or prov.api_key_env
+    env = (config.get("gateway") or {}).get("api_key_env") or providers.key_env(config, prov) or ""
     source = ""
     if mode == "none":
         source = "none"
@@ -266,8 +266,10 @@ def mutate(request: dict) -> dict:
             check_required = (previous is None or identity(previous["config"]) != identity(config)
                               or bool(key) or request.get("remove_key", False))
             if key or request.get("remove_key"):
-                env = (config.get("gateway") or {}).get("api_key_env") or config.get("api_key_env")
-                env = env or providers.get(config["provider"]).api_key_env
+                env = (config.get("gateway") or {}).get("api_key_env")
+                env = env or providers.key_env(config, providers.get(config["provider"]))
+                # never under the provider's own name for another address: that would replace the provider's key
+                require(env, "Name the environment variable that holds the key for this address.")
                 auth.Store().set_api_key(env, key.strip() if key else None)
             if cid == data["active_connection"]:
                 for setting in session.CONNECTION_SETTINGS:
@@ -286,10 +288,10 @@ def mutate(request: dict) -> dict:
             if request.get("model") is not None:
                 # A pick from the grouped picker for a connection without a default model: only the model is
                 # set on the stored profile, never a config snapshot from the client (edits made elsewhere survive).
-                require(isinstance(request["model"], str) and 0 < len(request["model"].strip()) <= 200,
-                        "Choose a model (1–200 characters).")
+                models = clean_models([request["model"]])
+                require(bool(models), "Choose a model (1–1000 characters).")
                 config = deepcopy(config)
-                config["model"] = request["model"].strip()
+                config["model"] = models[0]
                 profiles[cid]["config"] = config
             require(config.get("model") or session.DEFAULT_MODELS.get(config.get("provider") or providers.RESPONSES),
                     "Choose a default model before using this connection for new conversations.")
@@ -326,8 +328,9 @@ def picker_config(cid: str | None, cwd: Path) -> dict:
     for key in (*session.CONNECTION_SETTINGS, "accounts", "model_defaults", "connection_id"):
         cfg.pop(key, None)
     prov = providers.get(config.get("provider") or providers.RESPONSES)
-    cfg.update(provider=prov.name, api_base=prov.api_base, api_key_env=prov.api_key_env, auth="auto", gateway=None)
+    cfg.update(provider=prov.name, api_base=prov.api_base, api_key_env=None, auth="auto", gateway=None)
     cfg.update(config)
+    cfg["api_key_env"] = providers.key_env(cfg, prov)       # the provider's own key only at the provider's own address
     # A profile without an explicit model runs the provider's default (new_config sets it); current answers it.
     cfg.setdefault("model", session.DEFAULT_MODELS.get(prov.name))
     gw = config.get("gateway")
@@ -335,6 +338,61 @@ def picker_config(cid: str | None, cwd: Path) -> dict:
         cfg.update(session.gateway_route(str(config.get("model") or session.DEFAULT_MODEL), gw))
     cfg["connection_id"] = cid
     return cfg
+
+
+def session_route(cid: Any, model: Any, cwd: Path, effort: Any = None) -> tuple[dict, list[str]]:
+    """What moves a running session to saved connection *cid* with *model*: the settings a new session there would
+    get, and the connection settings to drop because that connection does not set them. The session keeps its
+    reasoning *effort* where the model takes it."""
+    cfg = picker_config(cid, cwd)
+    profile = materialize(session.read_settings())["connections"][cid]
+    names = clean_models([model])
+    require(bool(names), "Choose a model (1–1000 characters).")
+    # A compatible endpoint may run without a key; every other service fails its first call when not signed in.
+    require(cfg.get("provider") == providers.CHAT or credential(profile["config"])["ready"],
+            f"Sign in to {profile['name']} in Settings before using its models.", 409)
+    cfg["model"] = names[0]
+    if cfg.get("gateway"):
+        cfg.update(session.gateway_route(names[0], cfg["gateway"]))
+    cfg["model_defaults"] = {k: cfg.get(k) for k in ("reasoning_effort", "context_window", "max_output_tokens",
+                                                     "image_max_bytes", "request_extra", "service_tier")}
+    if effort and not cfg.get("model_options"):
+        cfg["reasoning_effort"] = effort
+    cfg.update(session.model_changes(cfg, names[0]))
+    # Persistent, say, is one service's mode: what the session had becomes the nearest level this model takes.
+    cfg["reasoning_effort"] = session.fit_effort(cfg.get("reasoning_effort"), session.model_efforts(cfg, names[0]))
+    keys = (*session.CONNECTION_SETTINGS, "accounts", "model_defaults", "connection_id")
+    return {k: cfg[k] for k in keys if cfg.get(k) is not None}, [k for k in keys if cfg.get(k) is None]
+
+
+def move_session(agent: Any, changes: dict, removed: list[str]) -> bool:
+    """Point a running session at another saved connection, between turns. Another API format converts the
+    transcript, as a gateway's /model switch does. The same format only changes where requests go: reasoning the new
+    service rejects is removed by the runtime's own recovery. Returns whether the transcript was converted."""
+    before, provider = agent.cfg.get("connection_id"), changes["provider"]
+    converted = provider != agent.provider.name
+    if converted:
+        agent.switch_api(changes["model"], provider,
+                         **{k: v for k, v in changes.items() if k not in ("model", "provider")})
+    else:
+        if hasattr(agent.provider, "close"):
+            agent.provider.close()                       # a connection kept open belongs to the old address
+        agent.provider = providers.get(provider)
+        agent.cfg.update(changes)
+        agent.request_ends = []                          # cache points of the old service
+        agent._last_wire, agent._keepalive_off = None, False
+    for key in removed:
+        agent.cfg.pop(key, None)
+    agent.journal("connection_switch", model=changes["model"], before=before, after=changes["connection_id"])
+    return converted
+
+
+def write_session_route(path: Path, changes: dict, removed: list[str]) -> None:
+    cfg = json.loads(osutil.read_text(path))
+    cfg.update(changes)
+    for key in removed:
+        cfg.pop(key, None)
+    session._atomic_write_json(path, cfg)
 
 
 def models(request: dict, cwd: Path) -> dict:
