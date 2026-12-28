@@ -785,6 +785,18 @@ def test_a_table_link_that_is_its_own_address_is_shown_once():
     assert lines[5:] == [f"[1] {url}", "[2] app/main.py", "Then app/main.py and docs (https://x.dev)."]
 
 
+@pytest.mark.parametrize("link, cell, address", [
+    ("[//x.org/long-long-long-long-long](//x.org/long-long-long-long-long)", "[1] next [2]",
+     "//x.org/long-long-long-long-long"),                                  # a web address without its scheme
+    ("[x![y](pic.png)](xy)", "x [1] next [2]", "xy"),                      # the picture is drawn outside the cell
+])
+def test_a_table_link_whose_address_its_cell_cannot_show_whole_is_listed(link, cell, address):
+    console = Console(width=42)
+    shown = "".join(s.text for s in console.render(ui.Md(f"| A |\n| --- |\n| {link} [next](https://y.org) |\n")))
+    lines = [line.strip("│ ") for line in shown.splitlines()]
+    assert cell in lines and lines[-2:] == [f"[1] {address}", "[2] https://y.org"]
+
+
 def test_a_link_in_a_table_cell_leaves_the_style_of_the_text_after_it_alone():
     table = ("| A | B |\n| --- | --- |\n| **start [label](https://x.org) finish** plain | [one](https://y.org) |\n"
              "| next | row |\n\nbelow\n")
