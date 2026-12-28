@@ -1457,6 +1457,16 @@ def _fit(word: str, room: int) -> str:
     return head
 
 
+def _break_cluster(piece: str, width: int) -> str:
+    # wider than a whole line, it would lose its end at the window's edge: cut by characters, always at least one
+    head = ""
+    for ch in piece:
+        if head and get_cwidth(ch) and _width(head + ch) > width:
+            break
+        head += ch
+    return head
+
+
 def wrap(text: str, width: int) -> list[str]:
     """*text* in lines of at most *width* cells, broken at spaces where there are some: a command the person is
     asked about has to be readable to its end, however narrow the window."""
@@ -1466,10 +1476,12 @@ def wrap(text: str, width: int) -> list[str]:
         while left > width:                                  # a word longer than the line is cut where the line ends
             room = width - _width(line) - (1 if line else 0)
             head = _fit(word, room)
-            if not head and not line:                        # one character wider than the line still gets one
-                head = next(_clusters(word))
+            left -= _width(head)
+            if not head and not line:
+                head = _break_cluster(next(_clusters(word)), width)
+                left = _width(word[len(head):])              # the parts of a cluster do not add up to its width
             lines.append((line + " " if line and head else line) + head)
-            line, word, left = "", word[len(head):], left - _width(head)
+            line, word = "", word[len(head):]
         if line and _width(line) + 1 + left > width:
             lines.append(line)
             line = word
