@@ -356,6 +356,7 @@ class _TableLink(TextElement):
         self.text = Text()
 
     def on_leave(self, context: Any) -> None:
+        super().on_leave(context)            # drops the style on_enter pushed; left there, bold ran past the table
         label = self.text.plain
         if label and label not in (self.href, unquote(self.href)):
             context.enter_style("markdown.link")
