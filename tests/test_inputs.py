@@ -155,6 +155,20 @@ def test_images_followed_by_fullwidth_punctuation_are_found(tmp_path, trailing):
     assert [p for p, _ in images] == [path] and problems == []
 
 
+@pytest.mark.parametrize("stop", "，。；：！？、（）「」『』")
+def test_fullwidth_punctuation_keeps_an_image_found_before_a_comma(tmp_path, stop):
+    for name in ("a.png", "b.png", "截图（1）.png"):
+        (tmp_path / name).write_bytes(PNG)
+
+    def found(text):
+        images, problems = inputs.find_images(text, tmp_path)
+        assert problems == []
+        return [p.name for p, _ in images]
+
+    assert found(f"a.png,b.png{stop}") == ["a.png"]
+    assert found(f"截图（1）.png{stop} b.png") == ["截图（1）.png", "b.png"]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="a native Windows path")
 @pytest.mark.parametrize("quote", ["", '"'])
 def test_a_native_windows_path_names_an_image(tmp_path, quote):
