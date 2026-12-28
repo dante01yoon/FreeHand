@@ -110,6 +110,7 @@ def test_fenced_code_blocks_close_only_on_a_bare_matching_fence():
     in_list = markdown("- item\n  ```md\n  ```js\n  x\n  ```")
     assert "<code>```js\nx</code>" in in_list
     assert "<br>x" not in in_list
+    assert '<div class="md-preview"><div class="code"><div class="code-bar"><span>js</span>' in in_list
 
     tilde = markdown("~~~\n~~~ x\nbody\n~~~")
     assert "<code>~~~ x\nbody</code>" in tilde
