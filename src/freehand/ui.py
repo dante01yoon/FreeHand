@@ -439,7 +439,7 @@ def _extract_table_links(tokens: list[Any]) -> list[Any]:
             elif table_stack and tok.type in ("link_close", "same_close"):
                 out.append(type(tok)("table_link_close", "", -1) if (rewrote and rewrote.pop()) else tok)
             else:
-                if tok.children:
+                if tok.children and tok.type != "image":         # links in alt text are not drawn as links
                     tok.children = rewrite(tok.children)
                 out.append(tok)
         return out
