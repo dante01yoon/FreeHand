@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -407,7 +408,7 @@ def _extract_table_links(tokens: list[Any]) -> list[Any]:
 
     def rewrite(seq: list[Any]) -> list[Any]:
         out: list[Any] = []
-        for tok in seq:
+        for i, tok in enumerate(seq):
             if tok.type == "table_open":
                 links: list[str] = []
                 tok.meta["links"] = links
@@ -419,8 +420,11 @@ def _extract_table_links(tokens: list[Any]) -> list[Any]:
                 out.append(tok)
             elif table_stack and tok.type in ("link_open", "same_open"):
                 href = str(tok.attrs.get("href", ""))
-                # a file path or mail address that is its own words (_say_once) reads in its cell; a web address moves
-                if href and (tok.type == "link_open" or "://" in href):
+                # a file path or mail address that is its own words (_say_once) reads in its cell; a web address moves,
+                # and so does one whose words are partly a picture's, which is drawn outside the cell
+                label = takewhile(lambda t: t.type != "same_close", seq[i:])
+                if href and (tok.type == "link_open" or "://" in href or href.startswith("//")
+                             or any(t.type == "image" for t in label)):
                     links = table_stack[-1]
                     if href not in links:
                         links.append(href)
