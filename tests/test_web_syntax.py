@@ -105,6 +105,7 @@ def test_fenced_code_blocks_close_only_on_a_bare_matching_fence():
     nested = markdown("```markdown\n```python\nprint(1)\n```\n```")
     assert "<code>```python\nprint(1)</code>" in nested
     assert "<p>print(1)</p>" not in nested
+    assert '<div class="md-preview"><div class="code"><div class="code-bar"><span>python</span>' in nested
 
     in_list = markdown("- item\n  ```md\n  ```js\n  x\n  ```")
     assert "<code>```js\nx</code>" in in_list
