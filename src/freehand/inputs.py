@@ -36,12 +36,12 @@ _WS_RE = re.compile(r"[^\S\u00a0\u202f]+")
 
 
 def _iter_image_candidates(text: str) -> Iterable[tuple[str, bool]]:
-    found = set(_scan_images(text, _IMAGE_TRAILERS))
+    found = _scan_images(text, _IMAGE_TRAILERS)
     if any(c in text for c in _FULLWIDTH_TRAILERS):
         # Added to the first scan, not instead of it: a path runs to its last possible end, so in "a.png,b.png。" the
         # full-width stop makes one long name of what was a.png.
-        found.update(_scan_images(text, _IMAGE_TRAILERS + _FULLWIDTH_TRAILERS))
-    for _, path, unquoted in sorted(found):
+        found = sorted({*found, *_scan_images(text, _IMAGE_TRAILERS + _FULLWIDTH_TRAILERS)})
+    for _, path, unquoted in found:
         yield path, unquoted
 
 
