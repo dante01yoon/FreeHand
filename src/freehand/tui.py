@@ -14,7 +14,7 @@ import re
 import textwrap
 import threading
 import time
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
@@ -1428,14 +1428,33 @@ PICKER_SHORT = 6                                      # rows: a list this short 
 PICKER_LABEL = 36                                     # cells: beside labels longer than this, details drift too far
 
 
+def _clusters(text: str) -> Iterator[str]:
+    """*text* in pieces a line break must not split: a character with its marks, a joined emoji, a flag."""
+    # shortcut: not all of UAX #29 (Thai กำ and Devanagari स्ते still split); wcwidth>=0.3 has iter_graphemes
+    piece = ""
+    for ch in text:
+        flag = len(piece) == 1 and "🇦" <= piece <= "🇿" and "🇦" <= ch <= "🇿"
+        if piece and not (get_cwidth(ch) == 0 or piece[-1] == "\u200d" or "🏻" <= ch <= "🏿" or flag):
+            yield piece
+            piece = ""
+        piece += ch
+    if piece:
+        yield piece
+
+
+def _width(text: str) -> int:
+    # prompt_toolkit adds up the characters, but terminals draw one with U+FE0F (❤️) in 2 cells: the larger counts
+    return sum(max(get_cwidth(piece), 2 if "\ufe0f" in piece else 0) for piece in _clusters(text))
+
+
 def _fit(word: str, room: int) -> str:
-    # by cells, not characters: a wide character must not overflow, a combining mark must not leave its base
-    used = 0
-    for i, ch in enumerate(word):
-        used += get_cwidth(ch)
-        if used > room:
-            return word[:i]
-    return word
+    head = ""
+    for piece in _clusters(word):
+        room -= _width(piece)
+        if room < 0:
+            break
+        head += piece
+    return head
 
 
 def wrap(text: str, width: int) -> list[str]:
@@ -1443,14 +1462,15 @@ def wrap(text: str, width: int) -> list[str]:
     asked about has to be readable to its end, however narrow the window."""
     lines, line = [], ""
     for word in text.split(" "):
-        while get_cwidth(word) > width:                      # a word longer than the line is cut where the line ends
-            room = width - get_cwidth(line) - (1 if line else 0)
+        left = _width(word)
+        while left > width:                                  # a word longer than the line is cut where the line ends
+            room = width - _width(line) - (1 if line else 0)
             head = _fit(word, room)
             if not head and not line:                        # one character wider than the line still gets one
-                head = _fit(word, get_cwidth(word[0]))
+                head = next(_clusters(word))
             lines.append((line + " " if line and head else line) + head)
-            line, word = "", word[len(head):]
-        if line and get_cwidth(line) + 1 + get_cwidth(word) > width:
+            line, word, left = "", word[len(head):], left - _width(head)
+        if line and _width(line) + 1 + left > width:
             lines.append(line)
             line = word
         else:
@@ -1474,7 +1494,7 @@ def picker_body(title: str, rows: list[tuple[str, str]], shown: list[int], at: i
     pos = shown.index(at) if at in shown else 0
     start = max(0, min(pos - PICKER_ROWS // 2, len(shown) - PICKER_ROWS))
     room = max(width - 4, 12)                                 # after the mark, and a cell free at the right edge
-    label_max = max([get_cwidth(rows[i][0]) for i in shown] or [0])
+    label_max = max([_width(rows[i][0]) for i in shown] or [0])           # as wrap() measures them
     detail_max = max([get_cwidth(rows[i][1]) for i in shown] or [0])
     short = len(rows) <= PICKER_SHORT
     stacked = bool(detail_max) and short and (label_max + 2 + detail_max > room or label_max > PICKER_LABEL)
