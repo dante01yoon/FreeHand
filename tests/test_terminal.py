@@ -797,6 +797,14 @@ def test_a_table_link_whose_address_its_cell_cannot_show_whole_is_listed(link, c
     assert cell in lines and lines[-2:] == [f"[1] {address}", "[2] https://y.org"]
 
 
+def test_a_link_in_the_alt_text_of_a_table_picture_is_not_listed():
+    table = ("| A | B |\n| --- | --- |\n"
+             "| ![see [docs](https://x.org)](pic.png) [next](https://y.org) | [![alt](pic.png)](https://z.org) |\n")
+    shown = "".join(s.text for s in Console(width=60).render(ui.Md(table)))
+    lines = [line.rstrip() for line in shown.splitlines()]
+    assert lines[-2:] == ["[1] https://y.org", "[2] https://z.org"]
+
+
 def test_a_link_in_a_table_cell_leaves_the_style_of_the_text_after_it_alone():
     table = ("| A | B |\n| --- | --- |\n| **start [label](https://x.org) finish** plain | [one](https://y.org) |\n"
              "| next | row |\n\nbelow\n")
