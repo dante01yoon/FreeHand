@@ -830,12 +830,20 @@ def test_a_table_link_that_is_its_own_address_is_shown_once():
     ("[//x.org/long-long-long-long-long](//x.org/long-long-long-long-long)", "[1] next [2]",
      "//x.org/long-long-long-long-long"),                                  # a web address without its scheme
     ("[x![y](pic.png)](xy)", "x [1] next [2]", "xy"),                      # the picture is drawn outside the cell
+    ("[x![y](pic.png)](x)", "[1] next [2]", "x"),
 ])
 def test_a_table_link_whose_address_its_cell_cannot_show_whole_is_listed(link, cell, address):
     console = Console(width=42)
     shown = "".join(s.text for s in console.render(ui.Md(f"| A |\n| --- |\n| {link} [next](https://y.org) |\n")))
     lines = [line.strip("│ ") for line in shown.splitlines()]
     assert cell in lines and lines[-2:] == [f"[1] {address}", "[2] https://y.org"]
+
+
+def test_a_table_without_links_still_cuts_a_long_word_to_its_column():
+    console = Console(width=18)
+    table = "| A | B | C |\n| --- | --- | --- |\n| abcdefghijk | two | three |\n"
+    lines = "".join(s.text for s in console.render(ui.Md(table))).splitlines()
+    assert len([line for line in lines if line.strip()]) == 5 and "…" in lines[-2]
 
 
 def test_a_link_in_the_alt_text_of_a_table_picture_is_not_listed():

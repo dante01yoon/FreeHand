@@ -358,7 +358,7 @@ class _Table(TableElement):
             for column in self.header.row.cells:
                 heading = column.content.copy()
                 heading.justify = "center"
-                table.add_column(heading, overflow="fold")
+                table.add_column(heading, overflow="fold" if self.links else "ellipsis")
         if self.body is not None:
             for row in self.body.rows:
                 table.add_row(*[cell.content for cell in row.cells])
@@ -405,7 +405,7 @@ class Md(Markdown):
         """A link as its words and its address after them, as rich shows one that cannot be followed, and both of
         them a link where the address is a web one. A link whose words are its address ([app/main.py](app/main.py),
         <https://…>) is that address, once. In a table the address goes to *listed*, and its number there stands for
-        it; only a file or mail address that is its own words stays in the cell."""
+        it; only a file or mail address that is its own words, without a picture, stays in the cell."""
         def styled(name: str, *inside: Any) -> list[Any]:                    # drawn in the style markdown.<name>
             return [Token("same_open", name, 1), *inside, Token("same_close", name, -1)]
 
@@ -423,10 +423,11 @@ class Md(Markdown):
             end = next(j for j in range(i, len(tokens)) if tokens[j].type == "link_close")
             href = str(token.attrs.get("href", ""))
             # a picture in a table is drawn outside its cell: its title is not among the words there
-            words = "".join(t.content for t in tokens[i + 1:end] if listed is None or t.type != "image")
+            pictures = [t for t in tokens[i + 1:end] if t.type == "image"] if listed is not None else []
+            words = "".join(t.content for t in tokens[i + 1:end] if t not in pictures)
             same = bool(words) and unquote(href).removeprefix("mailto:") == words
             number = ""
-            if listed is not None and href and not (same and "://" not in href and not href.startswith("//")):
+            if listed is not None and href and (not same or pictures or "://" in href or href.startswith("//")):
                 if href not in listed:
                     listed.append(href)
                 number = f"[{listed.index(href) + 1}]"
@@ -435,7 +436,7 @@ class Md(Markdown):
                 label, address = [token, *label, tokens[end]], [token, *address, tokens[end]]
             if number:
                 # the words of an address that is its own words are left out, but not a picture among them
-                out += [t for t in tokens[i + 1:end] if t.type == "image"] if same or not words else [*label, said(" ")]
+                out += pictures if same or not words else [*label, said(" ")]
                 out += address
             else:
                 out += label if same else [*label, said(" ("), *address, said(")")]
