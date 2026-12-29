@@ -20,11 +20,11 @@ import subprocess
 import sys
 import threading
 import time
-from itertools import takewhile
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+from markdown_it.token import Token
 from rich import box
 from rich._loop import loop_first
 from rich.console import COLOR_SYSTEMS, Console, Group
@@ -33,14 +33,14 @@ from rich.markdown import (
     CodeBlock,
     Heading,
     HorizontalRule,
+    ImageItem,
     ListItem,
     Markdown,
-    TableDataElement,
     TableElement,
-    TextElement,
 )
 from rich.padding import Padding
 from rich.segment import Segment
+from rich.style import Style
 from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
@@ -345,45 +345,12 @@ class _ListItem(ListItem):
             yield Segment("\n")
 
 
-class _TableLink(TextElement):
-    """A link inside a table cell: show its label and reference number so narrow cells do not truncate the URL."""
-
-    @classmethod
-    def create(cls, markdown: Markdown, token: Any) -> _TableLink:
-        return cls(token.meta["ref"], token.meta["href"])
-
-    def __init__(self, ref: int, href: str) -> None:
-        self.ref, self.href = ref, href
-        self.text = Text()
-
-    def on_leave(self, context: Any) -> None:
-        super().on_leave(context)            # drops the style on_enter pushed; left there, bold ran past the table
-        label = self.text.plain
-        if label and label not in (self.href, unquote(self.href)):
-            context.enter_style("markdown.link")
-            context.on_text(label, "text")
-            context.leave_style()
-            context.on_text(" ", "text")
-        context.enter_style("markdown.link_url")
-        context.on_text(f"[{self.ref}]", "text")
-        context.leave_style()
-
-
-class _TableCell(TableDataElement):
-    def on_child_close(self, context: Any, child: Any) -> bool:
-        return False if isinstance(child, _TableLink) else super().on_child_close(context, child)
-
-
 class _Table(TableElement):
     @classmethod
     def create(cls, markdown: Markdown, token: Any) -> _Table:
-        el = cls()
-        el.links = token.meta.get("links", [])
-        return el
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.links: list[str] = []
+        table = cls()
+        table.links = token.meta["links"]
+        return table
 
     def __rich_console__(self, console: Console, options: Any) -> Any:
         table = Table(box=box.SQUARE, show_lines=True, style="markdown.table.border")
@@ -396,55 +363,11 @@ class _Table(TableElement):
             for row in self.body.rows:
                 table.add_row(*[cell.content for cell in row.cells])
         yield table
-        # list full URLs below the table so narrow cells never cut them off or split them across borders
-        for i, href in enumerate(self.links, 1):
-            yield Text(f"[{i}] {href}", style="markdown.link_url", overflow="fold")
-
-
-def _extract_table_links(tokens: list[Any]) -> list[Any]:
-    """Move Markdown link URLs out of table cells into per-table footnotes so narrow columns cannot truncate them."""
-    table_stack: list[list[str]] = []
-    rewrote: list[bool] = []
-
-    def rewrite(seq: list[Any]) -> list[Any]:
-        out: list[Any] = []
-        for i, tok in enumerate(seq):
-            if tok.type == "table_open":
-                links: list[str] = []
-                tok.meta["links"] = links
-                table_stack.append(links)
-                out.append(tok)
-            elif tok.type == "table_close":
-                if table_stack:
-                    table_stack.pop()
-                out.append(tok)
-            elif table_stack and tok.type in ("link_open", "same_open"):
-                href = str(tok.attrs.get("href", ""))
-                # a file path or mail address that is its own words (_say_once) reads in its cell; a web address moves,
-                # and so does one whose words are partly a picture's, which is drawn outside the cell
-                label = takewhile(lambda t: t.type != "same_close", seq[i:])
-                if href and (tok.type == "link_open" or "://" in href or href.startswith("//")
-                             or any(t.type == "image" for t in label)):
-                    links = table_stack[-1]
-                    if href not in links:
-                        links.append(href)
-                    ref = links.index(href) + 1
-                    node = type(tok)("table_link_open", "", 1)
-                    node.meta = {"ref": ref, "href": href}
-                    rewrote.append(True)
-                    out.append(node)
-                else:
-                    rewrote.append(False)
-                    out.append(tok)
-            elif table_stack and tok.type in ("link_close", "same_close"):
-                out.append(type(tok)("table_link_close", "", -1) if (rewrote and rewrote.pop()) else tok)
-            else:
-                if tok.children and tok.type != "image":         # links in alt text are not drawn as links
-                    tok.children = rewrite(tok.children)
-                out.append(tok)
-        return out
-
-    return rewrite(tokens)
+        for n, href in enumerate(self.links, 1):       # whole, and outside the borders: a cell cut them off
+            line = Text(f"[{n}] {href}", style="markdown.link_url", overflow="fold")
+            if tui.web_link(href):
+                line.stylize(Style(link=href))
+            yield line
 
 
 class _Rule(HorizontalRule):
@@ -452,31 +375,72 @@ class _Rule(HorizontalRule):
         yield Text("---", style="markdown.hr")
 
 
+class _Image(ImageItem):
+    @classmethod
+    def create(cls, markdown: Any, token: Any) -> Any:
+        return cls(str(token.attrs.get("src", "")), False)       # a picture is its title, as before: not a link
+
+
 class Md(Markdown):
     elements = {**Markdown.elements, "heading_open": _Heading, "fence": _CodeBlock, "code_block": _CodeBlock,
-                "list_item_open": _ListItem, "table_open": _Table, "td_open": _TableCell, "th_open": _TableCell,
-                "table_link_open": _TableLink, "hr": _Rule}
+                "list_item_open": _ListItem, "table_open": _Table, "hr": _Rule, "image": _Image}
 
     def __init__(self, text: str, code_theme: Any = "ansi_dark") -> None:
-        # show links as text and address: terminal hyperlinks (OSC 8) came out of the full screen as "8;id=…;https://…"
-        super().__init__(clean(text), code_theme=code_theme, hyperlinks=False)
+        # hyperlinks: rich marks what it prints of a link with the address (OSC 8). The full screen reads that mark to
+        # open the link on a click and draws none of it: drawn, it came out as "8;id=…;https://…".
+        super().__init__(clean(text), code_theme=code_theme, hyperlinks=True)
+        listed: list[str] | None = None                # inside a table: the addresses shown below it
         for token in self.parsed:
-            self._say_once(token.children or [])
-        self.parsed = _extract_table_links(self.parsed)
+            if token.type == "table_open":
+                listed = token.meta["links"] = []
+            elif token.type == "table_close":
+                listed = None
+            if token.children:
+                token.children = self._links(token.children, listed)
 
-    inlines = Markdown.inlines | {"link"}
+    inlines = Markdown.inlines | {"link", "link_url"}
 
     @staticmethod
-    def _say_once(tokens: list[Any]) -> None:
-        """A link whose words are its address ([app/main.py](app/main.py), <https://…>) is that address, once."""
-        for i, token in enumerate(tokens):
+    def _links(tokens: list[Any], listed: list[str] | None = None) -> list[Any]:
+        """A link as its words and its address after them, as rich shows one that cannot be followed, and both of
+        them a link where the address is a web one. A link whose words are its address ([app/main.py](app/main.py),
+        <https://…>) is that address, once. In a table the address goes to *listed*, and its number there stands for
+        it; only a file or mail address that is its own words stays in the cell."""
+        def styled(name: str, *inside: Any) -> list[Any]:                    # drawn in the style markdown.<name>
+            return [Token("same_open", name, 1), *inside, Token("same_close", name, -1)]
+
+        def said(text: str) -> Any:
+            return Token("text", "", 0, content=text)
+
+        out: list[Any] = []
+        i = 0
+        while i < len(tokens):
+            token = tokens[i]
             if token.type != "link_open":
+                out.append(token)
+                i += 1
                 continue
             end = next(j for j in range(i, len(tokens)) if tokens[j].type == "link_close")
-            words = "".join(t.content for t in tokens[i + 1:end])
-            if words and unquote(str(token.attrs.get("href", ""))).removeprefix("mailto:") == words:
-                for t, kind in ((token, "same_open"), (tokens[end], "same_close")):
-                    t.type, t.tag = kind, "link"             # drawn as a style: rich's own link adds the address
+            href = str(token.attrs.get("href", ""))
+            # a picture in a table is drawn outside its cell: its title is not among the words there
+            words = "".join(t.content for t in tokens[i + 1:end] if listed is None or t.type != "image")
+            same = bool(words) and unquote(href).removeprefix("mailto:") == words
+            number = ""
+            if listed is not None and href and not (same and "://" not in href and not href.startswith("//")):
+                if href not in listed:
+                    listed.append(href)
+                number = f"[{listed.index(href) + 1}]"
+            label, address = styled("link", *tokens[i + 1:end]), styled("link_url", said(number or href))
+            if tui.web_link(href):                                           # rich's own link: the address rides along
+                label, address = [token, *label, tokens[end]], [token, *address, tokens[end]]
+            if number:
+                # the words of an address that is its own words are left out, but not a picture among them
+                out += [t for t in tokens[i + 1:end] if t.type == "image"] if same or not words else [*label, said(" ")]
+                out += address
+            else:
+                out += label if same else [*label, said(" ("), *address, said(")")]
+            i = end + 1
+        return out
 
 
 class Deferred:
@@ -1511,8 +1475,10 @@ class Interactive:
         if console is None and sys.stdout.isatty() and sys.stdin.isatty():
             self.log = tui.ScreenLog(on_change=lambda: self.refresh())
             probe = Console()
+            # not a legacy Windows console, whatever the terminal is: the log is text that prompt_toolkit draws, and
+            # rich leaves a link's address out of what it writes to one, so no link in it could be clicked
             console = Console(file=self.log, force_terminal=True, color_system=probe.color_system,  # type: ignore[arg-type]
-                              width=probe.width, highlight=False)
+                              width=probe.width, highlight=False, legacy_windows=False)
             self.logc = tui.LogConsole(console, self.log)   # keeps every print, to draw the log again
         self.c = console or Console(highlight=False)
         settings = session.load_settings()
@@ -1577,6 +1543,7 @@ class Interactive:
         self.agent.steerable = True                # someone types here: a message can steer a running response
         hooks.attach(self.agent, session_dir, self.cwd)
         self.resumed = bool(self.agent.start())
+        session.apply_conversation_settings(self.agent)
         self.fresh = not self.resumed or not self.agent.items
         self.renderer.workdir = Path(self.agent.cfg.get("workdir") or self.cwd)
         self.renderer.server = urlparse_host(self.agent.cfg.get("api_base"))
@@ -1679,7 +1646,7 @@ class Interactive:
         tokens = round(r.stream_chars / 4)
         if tokens:
             parts.append(f"↓ {kfmt(tokens).lower()} tokens")
-        if not self.stopping:
+        if not self.stopping and not (self.prompt and self.prompt.question):   # there Esc is the dialog's
             parts.append("esc to interrupt")
         doing = "Stopping" if self.stopping else r.doing()
         while len(parts) > 1 and tui.get_cwidth(doing) + len("  " + " · ".join(parts)) + 5 > width:
@@ -1783,16 +1750,27 @@ class Interactive:
             text = text.replace(f"[Image #{n}]", shlex.quote(path))
         return re.sub(r"\[Image #\d+\] ?", "", text)
 
-    def paste_image(self) -> str | None:
-        data = inputs.clipboard_image()
+    def paste_image(self, pasted: bool = False) -> str | None:
+        """Ctrl-V, or (*pasted*) a paste that brought no text. Every way out says something: a key that seems to do
+        nothing cannot be told from one the terminal never passed on."""
+        try:
+            data = inputs.clipboard_image()
+        except inputs.ClipboardError as exc:
+            self.flash(f"Nothing to paste: no text on the clipboard, and no image could be read ({exc})" if pasted
+                       else f"Could not read the clipboard ({exc})")
+            return None
         if not data:
-            hint = " (Cmd+V pastes text)" if sys.platform == "darwin" else ""
-            self.flash("No image on the clipboard" + hint)
+            hint = " (Cmd+V pastes text)" if sys.platform == "darwin" and not pasted else ""
+            self.flash(("Nothing to paste: no text or image on the clipboard" if pasted else
+                        "No image on the clipboard") + hint)
             return None
         token = self.add_image(data, "clipboard")
         return token + " " if token else None
 
     def on_paste(self, data: str) -> str:
+        if not data:
+            # The terminal's own paste key (Cmd+V) sends the clipboard's text, and a copied screenshot has none.
+            return self.paste_image(pasted=True) or ""
         path = inputs.image_path(data, self.cwd)
         if path:
             token = self.add_image(attachments.read(path), path.name)
@@ -1833,10 +1811,15 @@ class Interactive:
     def make_prompt(self) -> tui.InputArea:
         auth.home().mkdir(parents=True, exist_ok=True)
         settings = session.load_settings()
+        keys = settings.get("keys") if isinstance(settings.get("keys"), dict) else {}
+        answer_key = tui.parse_key(keys.get("answer", tui.ANSWER_KEY[0]))
         area = tui.InputArea(self, commands=COMMANDS, files=inputs.FileIndex(self.cwd, project=self.file_project()),
                              history=inputs.ProjectHistory(str(auth.home() / "history"), self.cwd), style=self.style,
                              needs_arg=NEEDS_ARG, input=self.pt_input, output=self.pt_output, log=self.log,
-                             vim=settings.get("editor_mode") == "vim")
+                             vim=settings.get("editor_mode") == "vim", answer_key=answer_key or tui.ANSWER_KEY)
+        if answer_key is None:
+            area.flash('"keys": {"answer": …} in the config is not a function key or Ctrl with a letter: F2 answers',
+                       10.0)
         kind = settings.get("context_bar")
         area.bar_kind = kind if kind in meter.KINDS else "wide"
         return area
@@ -2299,6 +2282,7 @@ class Interactive:
     def send(self, text: str, images: list[tuple[str, bytes]] | None = None) -> bool:
         """Run one turn (in the working thread). Returns False when the turn was interrupted or failed."""
         self.agent.sync()                    # turns run meanwhile by another Freehand on this session come first
+        session.apply_conversation_settings(self.agent)
         asked, at, sent = text, len(self.agent.items), time.time()
 
         def record(commit: str | None) -> None:
@@ -2603,7 +2587,11 @@ class Interactive:
             self.say("Nothing to undo in this session.", "dim")
             return
         last = entries[-1]
-        changes = self.snaps.changes_since(last["commit"])
+        try:
+            changes = self.snaps.changes_since(last["commit"])
+        except SnapshotError as exc:
+            self.say(f"The files could not be checked: {exc}", "err")
+            return
         if not changes:
             self.snaps.drop(last["commit"])
             self.say(f"No file changes since before “{label_text(last)}”. /undo again to go further back.", "dim")
@@ -3788,9 +3776,9 @@ def session_rows(found: list[dict[str, Any]], folders: bool = False) -> list[tup
         if folders:                                  # the folder first, and a title short enough to leave it room
             where = short_path(Path(str(s.get("cwd") or "?")))
             where = where if len(where) <= 40 else "…" + where[-39:]          # its end tells folders apart
-            rows.append((tui.fit(title, 44), f"{where} · {tui.ago(s['updated'])} · {calls}{cost}"))
+            rows.append((tui.fit(title, 44), f"{where} · {tui.ago(s['asked'])} · {calls}{cost}"))
         else:
-            rows.append((title, f"{tui.ago(s['updated'])} · {calls}{cost}"))
+            rows.append((title, f"{tui.ago(s['asked'])} · {calls}{cost}"))
     return rows
 
 
@@ -3832,6 +3820,33 @@ class JsonEvents:
 JSON_SCHEMA = 1          # of the events `-p --json` prints; raised when an event changes its meaning or loses a field
 
 
+def _headless_record(snaps: Snapshots, text: str) -> str | None:
+    """Checkpoint the files before a headless turn."""
+    label = (export.user_text(text).strip().splitlines() or ["headless task"])[0][:80]
+    return snaps.checkpoint(label)
+
+
+def _headless_message(session_dir: Path, text: str, at: int, commit: str | None, when: float) -> None:
+    """The message record rewind reads. Only for a turn that started: a refused one would shift every later
+    message to the wrong checkpoint."""
+    try:
+        records = json.loads(osutil.read_text(session_dir / "messages.json"))
+    except (FileNotFoundError, ValueError):
+        records = []
+    records = records if isinstance(records, list) else []
+    records.append({"items": at, "commit": commit, "text": export.user_text(text)[:4000], "time": when})
+    session._atomic_write_json(session_dir / "messages.json", records)
+
+
+def _headless_finish(snaps: Snapshots, commit: str | None) -> None:
+    if not commit:
+        return
+    try:
+        snaps.finish(commit, snaps.diff(commit, max_chars=0)["to"])
+    except SnapshotError:
+        pass
+
+
 def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, message: str | None = None,
                  overrides: dict[str, Any] | None = None) -> tuple[int, str]:
     """Run a session without the interface. A new one works on its task.md; with *message* an earlier one gets that
@@ -3870,6 +3885,18 @@ def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, m
         agent.interrupted()
         agent.finish("interrupted", "interrupted by the user")
 
+    @contextlib.contextmanager
+    def checkpoint(text: str, at: int):
+        # Only a turn that acquired the session lock owns a place in the rewind history.
+        snaps = Snapshots(session_dir, workdir)
+        commit = _headless_record(snaps, text)
+        try:
+            _headless_message(session_dir, text, at, commit, time.time())
+            yield
+        finally:
+            _headless_finish(snaps, commit)
+
+    agent.headless_checkpoint = checkpoint
     try:
         if message is None:
             rc = agent.run()

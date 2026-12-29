@@ -80,6 +80,17 @@ def client(tmp_path):
     c.close()
 
 
+def test_desktop_quit_checks_terminals_again_at_shutdown(client, monkeypatch):
+    stopped = []
+    client.hub.on_shutdown = lambda: stopped.append(True)
+    monkeypatch.setattr(client.hub.workbench, "terminals_running", lambda: True)
+    assert client.request("/api/shutdown", {"only_if_idle": True})[0] == 409
+    assert not stopped
+    # A confirmed restart still intentionally closes integrated terminals.
+    assert client.request("/api/shutdown", {})[0] == 200
+    assert stopped == [True]
+
+
 @pytest.fixture()
 def project(tmp_path):
     """A folder of its own to work in, so what a turn changes is only what the test made it change."""
@@ -680,6 +691,36 @@ def test_a_message_carries_images_and_thinking_comes_back_with_the_history(proje
         srv.close()
 
 
+@pytest.mark.parametrize("denied", [False, True])
+def test_chatgpt_reuses_pending_signin_but_not_a_finished_one(client, monkeypatch, denied):
+    finish = threading.Event()
+    started = []
+
+    def login(store, *, open_browser, notify):
+        started.append(len(started) + 1)
+        open_browser(f"https://example.test/sign-in/{started[-1]}")
+        assert finish.wait(10)
+        if denied:
+            raise server.auth.AuthError("declined")
+
+    monkeypatch.setattr(server.auth, "login", login)
+    try:
+        first = client.hub.sign_in()
+        assert client.hub.sign_in() == first
+        # Switching services changes the status shown by Settings, not the listener still waiting for ChatGPT.
+        client.hub.signin = {"service": "copilot", "done": False}
+        assert client.hub.sign_in() == first
+        assert client.hub.signin["url"] == first["url"]
+        assert started == [1]
+    finally:
+        finish.set()
+    field = "error" if denied else "done"
+    wait_until(lambda: client.hub.signin.get(field), what="first sign-in")
+    assert client.hub.sign_in()["url"] != first["url"]
+    wait_until(lambda: client.hub.signin.get(field), what="second sign-in")
+    assert started == [1, 2]
+
+
 def test_settings_are_changed_from_the_page_and_a_saved_key_is_never_sent_back(client):
     status, shown = client.request("/api/settings")
     assert status == 200
@@ -834,6 +875,16 @@ def test_the_page_comes_in_the_chosen_theme_before_any_script_runs(client):
     assert b'<html lang="en" data-theme="dark">' in client.raw("/")[1]
     session.save_setting("web_theme", "system")
     assert b"data-theme" not in client.raw("/")[1]
+
+
+def test_language_packs_are_served_from_compressed_startup_snapshots(client, monkeypatch):
+    expected = (server.WEB / "locale-fr.js").read_bytes()
+    assert "/locale-fr.js" not in server.STATIC
+    assert len(server.LANGUAGE_PACKS["/locale-fr.js"]) < len(expected)
+    # A desktop update can replace the installation while the old service finishes a turn.
+    monkeypatch.setattr(server, "WEB", client.hub.cwd)
+    headers, body = client.raw("/locale-fr.js")
+    assert body == expected and headers["Content-Type"] == "text/javascript; charset=utf-8"
 
 
 def test_every_file_of_the_page_is_served_and_the_page_names_them(client):
@@ -1148,6 +1199,51 @@ def test_an_image_the_model_shows_is_read_only_from_the_work_or_temp_folders(pro
     assert project.request(at + "notes.txt")[0] == 404                        # not an image
     assert project.request(at + urllib.parse.quote("/etc/hosts"))[0] == 404   # anywhere else: nothing
     assert project.request(at + "../../../etc/hosts")[0] == 404
+
+
+def test_reply_images_follow_a_branch_but_not_file_previews_or_other_sessions(project, tmp_path):
+    session.set_trust(project.hub.cwd, True)
+    sid = project.request("/api/sessions", {})[1]["id"]
+    c = project.hub.controller(sid)
+    source = tmp_path / "chart.gif"
+    image = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+    source.write_bytes(image)
+    c.agent.journal("user", text="Show the chart")
+    c.agent.journal("assistant", turn=1, text=f"![Chart]({source})")
+    c.mine()
+    at = f"/api/sessions/{sid}"
+    preview = "/file?path=" + urllib.parse.quote(str(source))
+    reply = preview + "&reply=1"
+    assert project.raw(at + reply)[1] == image
+    assert not export.stored_images(c.dir)  # Reply images never change the order of user attachments.
+    source.unlink()
+    assert project.request(at + preview)[0] == 404
+    assert project.raw(at + reply)[1] == image
+    other = project.request("/api/sessions", {})[1]["id"]
+    assert project.request(f"/api/sessions/{other}" + reply)[0] == 404
+    status, branch = project.request(at + "/branch", {"n": 0})
+    assert status == 200
+    assert project.raw(f"/api/sessions/{branch['id']}" + reply)[1] == image
+
+
+def test_reply_image_storage_is_optional_and_only_copies_allowed_images(project, monkeypatch):
+    session.set_trust(project.hub.cwd, True)
+    sid = project.request("/api/sessions", {})[1]["id"]
+    c = project.hub.controller(sid)
+    folder = c.dir / control.imagefiles.DIRECTORY
+    at = f"/api/sessions/{sid}/file?reply=1&path="
+    source = project.hub.cwd / "plot.gif"
+    source.write_bytes(b"not an image")
+    assert project.request(at + source.name)[0] == 404
+    assert project.request(at + "/etc/hosts")[0] == 404
+    image = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+    source.write_bytes(image)
+    with monkeypatch.context() as patch:
+        patch.setattr(c, "IMAGE_FILE_MAX", len(image) - 1)
+        assert project.request(at + source.name)[0] == 413
+    assert not folder.exists()
+    folder.touch()  # No place to save a copy. The source is still usable.
+    assert project.raw(at + source.name)[1] == image
 
 
 def test_markdown_shows_a_local_image_and_leaves_one_on_the_web_a_link(tmp_path):
@@ -1724,6 +1820,11 @@ def test_queued_images_can_be_withdrawn_or_returned_on_stop(project, mode):
         assert end["not_sent"] == end["give_back"] == ["look"]
         assert end["returned_images"][0]["data"] == data
         assert not any(e["type"] == "returned" for e in seen)
+        assert end["return_id"]
+        assert project.request(at)[1]["returned"] == [
+            {"type": "returned", "texts": ["look"], "images": end["returned_images"],
+             "return_id": end["return_id"], "seq": end["seq"]}
+        ]
         assert not (project.hub.controller(sid).dir / "images").exists()
     finally:
         srv.close()
@@ -1792,6 +1893,32 @@ def test_queued_turns_use_the_model_and_effort_chosen_mid_turn(project, monkeypa
         assert [e["type"] for e in c.buffer if e["type"] in ("user", "idle")] == ["user", "user", "user", "idle"]
         state = [e["state"] for e in c.buffer if e["type"] == "queue_changed"][-1]
         assert state["busy"] and not state["pending"] and state["reasoning_effort"] == "high"
+    finally:
+        srv.close()
+
+
+def test_stop_while_file_changes_are_compared_returns_the_queued_message(project, monkeypatch):
+    srv = FakeResponses([[call("bash", 1, command="echo hi")], [say("Done.")], [say("Next.")]])
+    try:
+        session.save_setting("api_base", srv.url)
+        session.set_trust(project.hub.cwd, True)
+        c = project.hub.create(project.hub.cwd)
+        png = b"\x89PNG\r\n\x1a\nqueued"
+        events = []
+        c.listeners.append(events.append)
+
+        def comparing(commit):
+            c.send("next", [("shot.png", png)], mode="queue")
+            c.interrupt()
+
+        monkeypatch.setattr(c, "report_changes", comparing)
+        c.send("start")
+        c.worker.join(10)
+        assert not c.busy and len(srv.requests) == 2
+        assert not [e for e in events if e["type"] == "user" and e.get("text") == "next"]   # never shown as sent
+        [returned] = [e for e in events if e["type"] == "returned"]
+        assert returned["texts"] == ["next"]
+        assert [base64.b64decode(im["data"]) for im in returned["images"]] == [png]
     finally:
         srv.close()
 
@@ -1967,6 +2094,7 @@ def test_a_conversation_opened_while_the_model_writes_has_the_reply_so_far(clien
     say("Half of ")
     said, seq = opened()
     assert said == "Half of "
+    assert client.request(f"/api/sessions/{sid}")[1]["said_turn"] == 1
     say("a reply")
     assert [e["delta"] for e in c.replay_after(seq)] == ["a reply"]      # what follows, neither lost nor repeated
     assert opened()[0] == "Half of a reply"

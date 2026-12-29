@@ -32,6 +32,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import zlib
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -50,7 +51,11 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
 # every file of the page, by the address it is asked for at, read once: the page a server hands out is the one it
 # was started with, so an update on disk does not pair a new page with the old API until the server restarts
 STATIC = {"/" + ("" if p.name == "index.html" else p.name): (p.read_bytes(), TYPES[p.suffix])
-          for p in sorted(WEB.iterdir()) if p.suffix in TYPES}
+          for p in sorted(WEB.iterdir()) if p.suffix in TYPES and not p.name.startswith("locale-")}
+# Snapshot these too, but keep only the compressed bytes for languages most sessions will never ask for.
+LANGUAGE_PACKS = {"/" + p.name: zlib.compress(p.read_bytes(), 1) for p in WEB.glob("locale-*.js")}
+
+
 def themed(page: bytes) -> bytes:
     """The page with the chosen theme already on it: the opening animation and the first paint come before the
     script that asks for the settings, and would otherwise be in the system's colours."""
@@ -76,8 +81,8 @@ PICTURE = re.compile(r"\d{4}\.(png|jpg|gif|webp)")    # an image kept with a ses
 PAGE_COMMANDS = ("new", "model", "effort", "diff", "undo", "rewind", "context", "rename", "export", "copy", "mcp",
                  "skills", "login", "settings", "help", "pin", "archive", "add-dir", "remove-dir")
 SETTINGS = {"show_thinking": (None, "titles", "full", "off"), "web_theme": (None, "system", "light", "dark"),
-            "notify": (None, "bell", "system", "off"), "progress_updates": (None, False, True),
-            "next_question": (None, False, True)}
+            "notify": (None, "bell", "system", "off"),
+            **dict.fromkeys(session.CONVERSATION_DEFAULTS, (None, False, True))}
 KEYS = {name: (f"{spec['label']} API key", spec["provider"], spec["api_key_env"])
         for name, spec in session.SERVICES.items() if spec.get("api_key_env")}
 
@@ -140,7 +145,7 @@ def linked_file(c: Controller, raw: str, *, purpose: Literal["access", "menu", "
     workdir = Path(c.agent.cfg.get("workdir") or c.cwd).expanduser().resolve()
     roots = {workdir, c.dir.resolve(), Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()}
     try:
-        path = Path(raw).expanduser()
+        path = session.local_path(raw)
         # Keep only explicitly named locations: an absolute path or a path under the current user's home.
         own_home = raw.startswith(("~/", "~" + os.sep))
         location = path if path.is_absolute() and (own_home or not raw.startswith("~")) else None
@@ -155,7 +160,9 @@ def linked_file(c: Controller, raw: str, *, purpose: Literal["access", "menu", "
         if not path.is_file():
             raise ApiError(404, "This file no longer exists, or is not a regular file.")
         return path
-    except (OSError, ValueError, RuntimeError):
+    except ValueError:
+        raise ApiError(400, "That is not a local file path.") from None
+    except (OSError, RuntimeError):
         raise ApiError(404, "This file could not be found or read.") from None
 
 
@@ -226,7 +233,7 @@ def linked_file_action(path: Path, action: str, *, browser_url: str = "", editor
         raise ApiError(415, "Preview is available for PDFs and images on macOS.")
     if action == "browser" and (not info["can_browse"] or not browser_url):
         raise ApiError(415, "Open in browser is available for HTML pages.")
-    if action == "editor" and (not info["can_edit"] or editor not in ("code", "cursor", "windsurf", "zed")):
+    if action == "editor" and not info["can_edit"]:
         raise ApiError(415, "Choose a supported editor and a text or code file.")
     run_file_command(path, action, browser_url=browser_url, editor=editor)
 
@@ -234,12 +241,17 @@ def linked_file_action(path: Path, action: str, *, browser_url: str = "", editor
 def run_file_command(path: Path, action: str, *, browser_url: str = "", editor: str = "code") -> None:
     target = browser_url if action == "browser" else str(path)
     if action == "editor":
-        apps = {"code": "Visual Studio Code", "cursor": "Cursor", "windsurf": "Windsurf", "zed": "Zed"}
+        # Use a configured program, never the request field itself, as the executable.
+        editors = {"code": ("code", "Visual Studio Code"), "cursor": ("cursor", "Cursor"),
+                   "windsurf": ("windsurf", "Windsurf"), "zed": ("zed", "Zed")}
+        if editor not in editors:
+            raise ApiError(415, "Choose a supported editor and a text or code file.")
+        program, app = editors[editor]
         # GUI installations on macOS need not install the optional shell command.
-        args = ["/usr/bin/open", "-a", apps[editor], str(path)] if sys.platform == "darwin" else [editor, str(path)]
+        args = ["/usr/bin/open", "-a", app, str(path)] if sys.platform == "darwin" else [program, str(path)]
         if sys.platform == "win32":
             try:
-                args = workbench.windows_editor_command(editor, path)
+                args = workbench.windows_editor_command(program, path)
             except workbench.WorkbenchError as exc:
                 raise ApiError(exc.status, str(exc)) from None
     elif sys.platform == "darwin":
@@ -315,7 +327,8 @@ class Hub:
         self.search_index = session_search.Index(lambda: self.listed_sessions(_interactive))
         self.lock = threading.Lock()
         self._signin_lock = threading.Lock()
-        self.signin: dict[str, Any] = {}             # the ChatGPT sign-in under way, if any: its address, how it ended
+        self.signin: dict[str, Any] = {}  # latest sign-in shown in Settings
+        self._chatgpt_signin: dict[str, Any] = {}
         self.build = ""                              # set by a background server (daemon.py), for its client
         self.active = time.time()                    # the last request: a background server ends once idle
         self.workbench = workbench.Workbench(self)
@@ -576,6 +589,12 @@ class Hub:
                   if s.get("interactive") and s.get("pinned") and not s.get("archived")
                   and (session.project_path(s) is None or session.project_path(s) in names)]
         total, projects = len(projects), projects[:max(limit, 1)]
+        # A long turn can fall off the first page. Keep its activity visible through completion without sending
+        # the entire history on every poll. Pinned sessions are already included across all pages.
+        listed = {r["id"] for group in [no_project, *projects] for r in group["sessions"]}
+        activity = [self.row(s) for s in found if s["id"] in self.controllers and s["id"] not in listed
+                    and not s.get("pinned") and not s.get("archived")
+                    and (session.project_path(s) is None or session.project_path(s) in names)]
         rows = next((p["sessions"] for p in projects if p["path"] == str(cwd)), []) if cwd else no_project["sessions"]
         settings = session.load_settings()
         fresh = session.new_config(cwd or self.cwd, interactive=True)
@@ -593,7 +612,7 @@ class Hub:
                 # An open conversation can still use a different connection from the new-session default.
                 "connection_names": {cid: profile["name"] for cid, profile in settings.get("connections", {}).items()
                                      if isinstance(profile, dict) and isinstance(profile.get("name"), str)},
-                "projects": projects, "projects_total": total, "pinned": pinned,
+                "projects": projects, "projects_total": total, "pinned": pinned, "activity": activity,
                 "project_name": names.get(str(cwd)),
                 "sidebar_limits": sidebar_limits(settings.get("web_sidebar_limits")),
                 "trust": session.trust(cwd, project) if cwd else None, "project": project,
@@ -659,6 +678,12 @@ class Hub:
             return "chatgpt" if plan_signs(s) else "openai"
         return session.service_of(name, base)
 
+    def refresh_conversation_settings(self) -> None:
+        with self.lock:
+            opened = list(self.controllers.values())
+        for controller in opened:
+            controller.refresh_conversation_settings()
+
     def settings(self, cwd: Path | None) -> dict[str, Any]:
         """What the settings panel shows: credentials, the defaults of new sessions, MCP servers, skills."""
         from freehand import connections
@@ -672,7 +697,7 @@ class Hub:
                 "gateway": bool(s.get("gateway")), "api_base": s.get("api_base"),
                 "connection_name": (s.get("connections", {}).get(s.get("active_connection")) or {}).get("name"),
                 "connection_credential": connections.credential(s),
-                "values": {k: s.get(k) for k in SETTINGS},
+                "global_conversation_settings": True, "values": {k: s.get(k) for k in SETTINGS},
                 "mcp": [{"name": n, "target": mcp.describe(spec), "kind": "url" if spec.get("url") else "command"}
                         for n, spec in mcp.servers(s).items()],
                 "skills": session.skills(cwd or auth.home(), project=cwd is not None and session.trust(cwd) is True),
@@ -773,7 +798,14 @@ class Hub:
     def sign_in(self) -> dict[str, Any]:
         """Start the ChatGPT sign-in: the browser part happens at the address returned, and settings() says when
         it is done."""
-        state: dict[str, Any] = {"url": None, "error": None, "done": False}
+        with self._signin_lock:
+            # Closing Settings or switching to Copilot does not stop the ChatGPT callback listener.
+            pending = self._chatgpt_signin
+            if pending and not (pending["done"] or pending["error"]):
+                self.signin = pending
+                return dict(pending)
+            state: dict[str, Any] = {"url": None, "error": None, "done": False, "code": None, "service": "chatgpt"}
+            self._chatgpt_signin = self.signin = state
         ready = threading.Event()
 
         def opened(url: str) -> None:
@@ -788,10 +820,9 @@ class Hub:
                 state["error"] = str(exc) or exc.__class__.__name__
             ready.set()
 
-        self.signin = state
         threading.Thread(target=run, name="freehand-signin", daemon=True).start()
         ready.wait(20)
-        return {k: state.get(k) for k in ("url", "error", "done", "code", "service")}
+        return dict(state)
 
     def remove(self, sid: str) -> None:
         """Take a session out of the list. Its directory is moved to trash/ under Freehand's home, not deleted."""
@@ -881,7 +912,7 @@ class Hub:
             found.append((str(name), path.read_bytes()))
         return found
 
-    def create(self, cwd: Path | None, worktree: Any = None) -> Controller:
+    def create(self, cwd: Path | None, worktree: Any = None, picker: Any = None) -> Controller:
         """A new session in *cwd*, started as the terminal interface starts one: whether the folder's AGENTS.md and
         skills are loaded follows whether it is trusted, and a folder nobody has decided about is asked about first
         (code "needs_trust")."""
@@ -891,16 +922,35 @@ class Hub:
         if cwd is not None and session.trust(cwd) is None:
             raise ApiError(409, "Do you trust the files in this folder?", "needs_trust",
                            project=session.project_key(cwd))
+        config = None
+        if picker is not None:
+            if not isinstance(picker, dict) or not isinstance(picker.get("connection"), str):
+                raise ApiError(400, "Invalid connection selection.")
+            # Another window can change the default between the last overview and Send. Resolve the
+            # displayed profile in memory only, and use the exact config checked here for the session.
+            settings = session.read_settings()
+            cid = picker["connection"]
+            if cid != (settings.get("active_connection") or "current"):
+                settings = connections.materialize(settings)
+                connections.activate(settings, cid)
+            if picker.get("model") is not None:
+                models = connections.clean_models([picker["model"]])
+                if not models:
+                    raise ApiError(400, "Choose a model.")
+                settings["model"] = models[0]
+            config = session.new_config(cwd or self.cwd, interactive=True, settings=settings)
+            if ui.models_scope(config) != picker.get("models_scope"):
+                raise ApiError(409, "The connection changed. Check the model picker and try again.")
         if worktree and cwd is not None:              # a branch and folder of its own, then the session in it
             if not isinstance(worktree, dict):
                 raise ApiError(400, "Invalid worktree.")
             from freehand import gitflow
             base = str(worktree.get("base") or "")
             target = gitflow.new_worktree(cwd, worktree.get("branch"), base)
-            d = session.create(target, interactive=True, worktree={"project": cwd, "branch": worktree["branch"],
-                                                                   "base": base}, web=True)
+            checkout = {"project": cwd, "branch": worktree["branch"], "base": base}
+            d = session.create(target, interactive=True, worktree=checkout, web=True, config=config)
         else:
-            d = session.create(cwd, interactive=True, web=True)
+            d = session.create(cwd, interactive=True, web=True, config=config)
         if str(cwd) in ((session.load_settings().get("web_projects") or {}).get("hidden") or []):
             self.list_project(cwd, True)              # worked in again: it is a project of the sidebar again
         with self.lock:
@@ -1005,13 +1055,16 @@ class Handler(BaseHTTPRequestHandler):
                                                     "Content-Security-Policy": "sandbox; default-src 'none'; "
                                                                                "style-src 'unsafe-inline'"})
             return
-        if url.path in STATIC:
+        if url.path in STATIC or url.path in LANGUAGE_PACKS:
             if url.path == "/" and "token" in query:
                 ok = hmac.compare_digest(query["token"].encode(), self.hub.token.encode())
                 if not ok:
                     self.reply(403, b"This link is not valid for the running server.\n", "text/plain; charset=utf-8")
                     return
-            data, kind = STATIC[url.path]
+            if url.path in LANGUAGE_PACKS:
+                data, kind = zlib.decompress(LANGUAGE_PACKS[url.path]), TYPES[".js"]
+            else:
+                data, kind = STATIC[url.path]
             if url.path == "/":
                 data = themed(data)
             self.reply(200, data, kind, {
@@ -1152,7 +1205,7 @@ class Handler(BaseHTTPRequestHandler):
             kind = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
             self.reply(200, path.read_bytes(), kind[path.suffix[1:]], {"Cache-Control": "private, max-age=86400"})
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "file":
-            data, kind = hub.controller(parts[2]).image_file(query.get("path", ""))
+            data, kind = hub.controller(parts[2]).reply_image(query.get("path", ""), query.get("reply", ""))
             self.reply(200, data, kind, {"Cache-Control": "no-store"})
         elif (len(parts) == 4 and parts[:2] == ["api", "sessions"]
               and parts[3] in ("file-info", "file-preview", "download")):
@@ -1331,10 +1384,10 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(exc, workbench.WorkbenchError):
                     raise
                 raise workbench.WorkbenchError(str(exc)) from None
-        if parts == ["api", "shutdown"]:             # a background server being replaced by a newer build
+        if parts == ["api", "shutdown"]:
             if hub.on_shutdown is None:
                 raise ApiError(404, "Not found.")
-            if hub.busy():
+            if hub.busy() or (data.get("only_if_idle") and hub.workbench.terminals_running()):
                 raise ApiError(409, "Something is running here.")
             hub.on_shutdown()
             return {"ok": True}
@@ -1349,7 +1402,7 @@ class Handler(BaseHTTPRequestHandler):
                 snapshots.warm_async(hub.folder(data["cwd"]))
             return {"ok": True}
         if parts == ["api", "sessions"]:
-            return {"id": hub.create(hub.location(data), data.get("worktree")).dir.name}
+            return {"id": hub.create(hub.location(data), data.get("worktree"), data.get("picker")).dir.name}
         if parts == ["api", "projects", "rename"]:
             hub.rename_project(data.get("path"), data.get("name"))
             return {"ok": True}
@@ -1373,8 +1426,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "settings"]:
             key, value = str(data.get("key")), data.get("value")
             if (key not in SETTINGS or value not in SETTINGS[key]
-                    or (key in ("progress_updates", "next_question")
-                        and value is not None and type(value) is not bool)):
+                    or (key in session.CONVERSATION_DEFAULTS and value is not None and type(value) is not bool)):
                 raise ApiError(400, f"{key} cannot be set to that here.")
             if value is None:
                 kept = session.read_settings()
@@ -1382,6 +1434,8 @@ class Handler(BaseHTTPRequestHandler):
                 session.write_settings(kept)
             else:
                 session.save_setting(key, value)
+            if key in session.CONVERSATION_DEFAULTS:
+                hub.refresh_conversation_settings()
             return hub.settings(hub.location(data))
         if parts == ["api", "login"]:
             if data.get("service") == "chatgpt":
@@ -1514,7 +1568,10 @@ class Handler(BaseHTTPRequestHandler):
             if action == "suggestion":
                 return c.suggest(str(data.get("turn") or ""), cancel=data.get("cancel") is True)
             if action == "config":
-                c.configure(str(data.get("key")), data.get("value"), data.get("connection"))
+                key = str(data.get("key"))
+                c.configure(key, data.get("value"), data.get("connection"))
+                if key in session.CONVERSATION_DEFAULTS:
+                    hub.refresh_conversation_settings()
                 return {"state": c.state()}
             if action == "title":
                 session.set_title(c.dir, " ".join(str(data.get("title") or "").split())[:200])

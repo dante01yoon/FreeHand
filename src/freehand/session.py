@@ -20,7 +20,7 @@ from typing import Any, BinaryIO, Callable, Iterator
 
 from freehand import modelmetadata, safepath
 from freehand.runtime import auth, imagefiles, osutil, providers
-from freehand.runtime.agent import DEFAULT_CONFIG, base_model, supports_persistent
+from freehand.runtime.agent import DEFAULT_CONFIG, Agent, base_model, supports_persistent
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
 DEFAULT_MODEL = "gpt-6.1-sol"
@@ -43,7 +43,7 @@ INTERACTIVE_NOTE = ("\nThis is an interactive session with a person. A reply wit
 USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env", "bash_timeout_s", "request_extra",
                  "shell_environment_policy", "retry_budget_s", "request_max_retries", "stream_max_retries",
                  "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction", "progress_updates",
-                 "next_question", "send_reasoning", "image_max_bytes",
+                 "request_user_input", "next_question", "send_reasoning", "image_max_bytes",
                  "context_window", "max_output_tokens", "model_options", "service_tier",
                  "cache_keepalive_s", "cache_keepalive_max")
 RETRY_BUDGET_S = None
@@ -189,6 +189,26 @@ def load_settings() -> dict[str, Any]:
         return read_settings()
     except SettingsError:
         return {}
+
+
+CONVERSATION_DEFAULTS = {"progress_updates": True, "request_user_input": True, "next_question": False}
+
+
+def apply_conversation_settings(agent: Agent) -> bool:
+    """Overlay preferences between interactive turns without rewriting any session's config.json."""
+    try:
+        settings = read_settings()
+    except SettingsError:
+        return False  # Keep the last good choices while the user repairs the file.
+    changes = {}
+    for key, default in CONVERSATION_DEFAULTS.items():
+        value = settings.get(key, default)
+        if type(value) is bool and agent.cfg.get(key) is not value:
+            changes[key] = value
+    agent.cfg.update(changes)
+    if "progress_updates" in changes or "request_user_input" in changes:
+        agent.load_prompt()
+    return bool(changes)
 
 
 def gateway() -> dict[str, Any] | None:
@@ -342,6 +362,15 @@ def additional_directories(project: Path, settings: dict[str, Any] | None = None
     return list(dict.fromkeys(Path(p) for p in paths if isinstance(p, str) and Path(p).is_absolute()))
 
 
+def local_path(raw: str) -> Path:
+    """Expand only the current user's home, without looking up other accounts."""
+    if not raw.startswith("~"):
+        return Path(raw)
+    if raw != "~" and not raw.startswith(("~/", "~" + os.sep)):
+        raise ValueError("Use ~ for only your own home directory, or give an explicit path.")
+    return Path(str(Path.home()) + raw[1:])
+
+
 def set_additional_directory(project: Path, cwd: Path, raw: str, *, remove: bool = False) -> list[Path]:
     """Change the person's file picker without loading configuration from the added folder."""
     raw = raw.strip()
@@ -350,7 +379,7 @@ def set_additional_directory(project: Path, cwd: Path, raw: str, *, remove: bool
     if not raw:
         raise ValueError("Which folder?")
     try:
-        path = Path(os.path.abspath(cwd / Path(raw).expanduser()))
+        path = Path(os.path.abspath(cwd / local_path(raw)))
     except (OSError, RuntimeError, ValueError) as exc:
         raise ValueError(f"Cannot resolve {raw}: {exc}") from None
     try:
@@ -725,9 +754,11 @@ def model_metadata(model: str, *, cache: dict[str, Any] | None = None) -> dict[s
     return modelmetadata.clean(metadata)
 
 
-def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None = None,
+               settings: dict[str, Any] | None = None) -> dict[str, Any]:
     """The config.json a session started in *cwd* now would get: the settings, the gateway's route, the overrides."""
-    settings = load_settings()
+    if settings is None:
+        settings = load_settings()
     gw = settings.get("gateway")
     gw = gw if isinstance(gw, dict) and gw.get("api_base") else None
     if (overrides or {}).get("provider"):
@@ -770,7 +801,8 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
 
 
 def create(cwd: Path | None, *, interactive: bool, overrides: dict[str, Any] | None = None,
-           project: bool = True, worktree: dict[str, Any] | None = None, web: bool = False) -> Path:
+           project: bool = True, worktree: dict[str, Any] | None = None, web: bool = False,
+           config: dict[str, Any] | None = None) -> Path:
     sid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     d = sessions_dir() / sid
     d.mkdir(parents=True)
@@ -782,7 +814,10 @@ def create(cwd: Path | None, *, interactive: bool, overrides: dict[str, Any] | N
     prompt = PROMPT.read_text(encoding="utf-8")
     prompt += DISPLAY_NOTE if web else ""
     (d / "prompt.md").write_text(prompt + (INTERACTIVE_NOTE if interactive else ""), encoding="utf-8", newline="\n")
-    config = new_config(cwd, interactive=interactive, overrides=overrides)
+    if config is None:
+        config = new_config(cwd, interactive=interactive, overrides=overrides)
+    else:
+        config = dict(config, workdir=str(cwd))  # the worktree or scratch folder now exists
     # Decided once, when the session starts: a folder the person has not said they trust keeps its AGENTS.md and
     # project skills out of the context, wherever the session was started from.
     # a worktree of a project (its own branch and folder) is trusted as the project's main folder is
