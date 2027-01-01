@@ -1,4 +1,15 @@
 export default {
+  "This connection does not support side questions.": "Koneksi ini tidak mendukung pertanyaan sampingan.",
+  "Stopped after 2 minutes. The answer may be incomplete.":
+    "Dihentikan setelah 2 menit. Jawaban mungkin tidak lengkap.",
+  "The answer was cut off before it finished.": "Jawaban terpotong sebelum selesai.",
+  "The model tried to use a tool instead of answering. Try rephrasing the question.":
+    "Model mencoba menggunakan alat, bukan menjawab. Coba ubah kalimat pertanyaannya.",
+  "No answer was returned.": "Tidak ada jawaban yang diterima.",
+  "Side question": "Pertanyaan sampingan",
+  "Side questions take text only.": "Pertanyaan sampingan hanya menerima teks.",
+  "ask about the current context (separate request, tools disabled)":
+    "tanyakan konteks saat ini (permintaan terpisah, alat dinonaktifkan)",
   "$1 d": "$1 hari",
   "$1 turns · $2–$3 of $4": "$1 giliran · $2–$3 dari $4",
   "Turn $1: $2": "Giliran $1: $2",
@@ -161,7 +172,9 @@ export default {
   "Add “$1”": "Tambah “$1”",
   "Added": "Ditambahkan",
   "Additional folder added": "Folder tambahan ditambahkan",
+  "Additional folder added; file access is off": "Folder tambahan ditambahkan tanpa akses file",
   "Additional folder removed": "Folder tambahan dikeluarkan",
+  "Additional folder removed and file access revoked": "Folder tambahan dihapus dan akses file dicabut",
   "Additional folders": "Folder tambahan",
   "Additional folders…": "Folder tambahan…",
   "Address": "Alamat",
@@ -235,6 +248,27 @@ export default {
       + "authentication for a local server."]:
     "Mode otomatis mengutamakan ChatGPT untuk endpoint resmi OpenAI. Gunakan kunci API untuk "
       + "layanan yang kompatibel, atau pilih tanpa autentikasi untuk server lokal.",
+  "Notify only": "Hanya beri tahu",
+  "Install on quit": "Instal saat keluar",
+  "Check for updates without downloading them.": "Periksa pembaruan tanpa mengunduhnya.",
+  "Freehand $1 downloaded": "Freehand $1 diunduh",
+  "Freehand $1 is available": "Freehand $1 tersedia",
+  "Install and restart": "Instal dan mulai ulang",
+  "Automatic updates are on. Freehand may save your work and restart, even in the background.":
+    "Pembaruan otomatis aktif. Freehand dapat menyimpan pekerjaan dan memulai ulang bahkan di latar belakang.",
+  "Restarts after saving your work. In the foreground you have 30 seconds to postpone.":
+    "Dimulai ulang setelah pekerjaan disimpan. Di latar depan, Anda punya 30 detik untuk menunda.",
+  "Only check when I ask.": "Periksa hanya atas permintaan saya.",
+  "Freehand $1 will restart in $2 s": "Mulai ulang untuk Freehand $1 dalam $2 dtk",
+  "Later": "Nanti",
+  "Waiting for work to finish. Freehand will retry automatically.":
+    "Freehand akan mencoba lagi setelah pekerjaan selesai.",
+  "Close integrated terminals to update without interrupting them.":
+    "Tutup terminal terintegrasi agar tidak terganggu oleh pembaruan.",
+  "Finish editing or save your drafts before restarting.":
+    "Selesaikan pengeditan atau simpan draf sebelum memulai ulang.",
+  "Postponed for 6 hours. You can update now.": "Ditunda 6 jam. Anda dapat memperbarui sekarang.",
+  "Could not install the update. Try again later.": "Pembaruan gagal dipasang. Coba lagi nanti.",
   "Automatic updates": "Pembaruan otomatis",
   "Available": "Tersedia",
   "Available models": "Model yang tersedia",
@@ -558,6 +592,9 @@ export default {
   "Feedback added to draft": "Masukan ditambahkan ke draf",
   "Fetch": "Fetch",
   "Fewer providers": "Lebih sedikit penyedia",
+  "File access allowed across this project": "Akses file diizinkan untuk seluruh proyek ini",
+  "File access allowed for this conversation": "Akses file diizinkan untuk percakapan ini",
+  "File access revoked": "Akses file dicabut",
   "File path copied": "Jalur berkas disalin",
   "File preview": "Pratinjau berkas",
   "File preview unavailable. Your selection has not changed.":
@@ -889,6 +926,10 @@ export default {
   "Nothing to go back to yet": "Belum ada tujuan untuk kembali",
   "Nothing to revert": "Tidak ada perubahan yang bisa dibatalkan",
   "Nothing used on this plan in this period.": "Tidak ada penggunaan paket ini dalam periode ini.",
+  ["Nothing was committed: there are unresolved conflicts in $1. Resolve them, stage the files in the "
+    + "Git panel, then commit again."]:
+    "Tidak ada yang di-commit: masih ada konflik yang belum diselesaikan di $1. Selesaikan konflik, "
+      + "stage file tersebut di panel Git, lalu commit lagi.",
   "Notifications": "Notifikasi",
   ["Notifications are blocked for this page: allow them in the browser's settings for this site, "
       + "then choose Notify again."]:
@@ -980,6 +1021,8 @@ export default {
   "Pinned": "Disematkan",
   "Pinned to the top": "Disematkan di atas",
   "Pinned to the top of the list": "Disematkan di bagian atas daftar",
+  "Plain HTTP is not encrypted: others on the network could read your API key and messages.":
+    "HTTP tidak terenkripsi: orang lain di jaringan dapat membaca kunci API dan pesan Anda.",
   "Plan limits": "Batas paket",
   "Pop stash": "Pop stash",
   "Press keys…": "Tekan tombol…",
@@ -1124,6 +1167,9 @@ export default {
   "Reviewed ones leave this list; All still has them.":
     "Yang sudah ditinjau tidak lagi muncul di daftar ini, tetapi tetap tersedia di Semua.",
   "Rewind": "Putar mundur",
+  "Rewound, but no saved context was found, so the model may still remember some of what came after this message.":
+    "Sudah diputar mundur, tetapi konteks tersimpan tidak ditemukan, jadi model mungkin masih "
+      + "mengingat sebagian isi setelah pesan ini.",
   "Rewound": "Diputar mundur",
   "Room between lines of lists and messages": "Jarak antarbaris dalam daftar dan pesan",
   "Run `gcloud auth application-default login`, and install freehand-ai[vertex].":
@@ -1327,6 +1373,8 @@ export default {
   "The conversation starts in a new folder on branch $1, from $2":
     "Percakapan dimulai di folder baru pada branch $1 yang dibuat dari $2",
   "The conversation will go back to before this message.": "Percakapan akan dikembalikan ke keadaan sebelum pesan ini.",
+  "The current branch changed. Review the branch and try again.":
+    "Branch saat ini telah berubah. Periksa branch, lalu coba lagi.",
   "The diff is long; only its beginning is shown.": "Diff terlalu panjang. Hanya bagian awalnya yang ditampilkan.",
   "The editor that Open in editor uses": "Editor yang digunakan oleh opsi Buka di editor",
   "The file checkpoint is still being saved. Only the conversation will be undone.":
@@ -1448,6 +1496,8 @@ export default {
     "Alat dari server MCP. Model mengaksesnya dari bash dengan freehand mcp.",
   "Trash": "Sampah",
   "Trash is empty.": "Sampah kosong.",
+  "Retry compaction and continue": "Coba kompresi lagi dan lanjutkan",
+  "Your messages are saved. Retrying may incur charges.": "Pesan tersimpan. Mencoba lagi mungkin dikenai biaya.",
   "Try again": "Coba lagi",
   "Turn on the models to list. Until then the picker shows everything the service offers.":
     "Aktifkan model yang ingin ditampilkan dalam daftar. Sebelum itu, pemilih model akan "
@@ -1488,6 +1538,8 @@ export default {
     "Gunakan nama variabel kunci dengan huruf kapital, seperti CUSTOM_API_KEY.",
   "Use folder name": "Gunakan nama folder",
   "Use for new conversations": "Gunakan untuk percakapan baru",
+  "Use HTTPS for a host outside your own network: plain HTTP would send the API key unencrypted.":
+    "Gunakan HTTPS untuk host di luar jaringan Anda sendiri: HTTP akan mengirim kunci API tanpa enkripsi.",
   "Use worktree": "Gunakan worktree",
   "Use your ChatGPT plan": "Gunakan paket ChatGPT Anda",
   ["Uses api_base, api_key_env, accounts and optional anthropic_api_base. Overrides the endpoint; "
@@ -1578,6 +1630,10 @@ export default {
   "Your model. Your files. Room to get things done.": "Model Anda. Berkas Anda. Ruang untuk menuntaskan pekerjaan.",
   "Your resource's name, as it appears in its endpoint address.":
     "Nama sumber daya Anda, sesuai yang tertera di alamat endpoint-nya.",
+  ["Your shell took too long to start, so Freehand could not read the API keys set there. Save the key "
+    + "in Settings, or remove slow commands from your shell's startup files."]:
+    "Shell Anda terlalu lama dimulai, sehingga Freehand tidak dapat membaca kunci API yang diatur di "
+      + "sana. Simpan kunci di Pengaturan, atau hapus perintah yang lambat dari file startup shell Anda.",
   "Your skills": "Keterampilan Anda",
   "Zoom in": "Perbesar",
   "Zoom level": "Tingkat perbesaran",
@@ -1701,7 +1757,11 @@ export default {
   "Not a text file": "Bukan file teks",
   "Could not read this file": "Tidak dapat membaca file ini",
   "This image could not be read back": "Gambar ini tidak dapat dibaca kembali",
-  "take back": "tarik kembali",
+  "Up next": "Berikutnya",
+  "Show less": "Tampilkan lebih sedikit",
+  "Collapse": "Ciutkan",
+  "Take back": "Tarik kembali",
+  "$1 more": "$1 lagi",
   "Back to the question, before the model reads it": "Kembali ke pertanyaan sebelum model membacanya",
   "Back into the input, before the model reads it": "Kembalikan ke kolom input sebelum model membacanya",
   "Write a command after ! to run it in your shell (!! keeps its output from the model).":
@@ -1866,4 +1926,15 @@ export default {
   "Remove worktree?": "Hapus pohon kerja?",
   "Remove skill?": "Hapus keterampilan?",
   "restored": "Dipulihkan",
+  "Ask a side question": "Ajukan pertanyaan sampingan",
+  "Ask about this conversation without interrupting it. The model answers from what it has already seen.":
+    "Tanyakan tentang percakapan ini tanpa menyelanya. Model menjawab dari apa yang sudah dilihatnya.",
+  "Temporary: not saved, and cleared when the page reloads":
+    "Sementara: tidak disimpan, dan dihapus saat halaman dimuat ulang",
+  "ask a side question without interrupting the model": "ajukan pertanyaan sampingan tanpa menyela model",
+  "Add files and more": "Tambahkan file dan lainnya",
+  "Send now": "Kirim sekarang",
+  "Stop the current step and send the waiting messages now":
+    "Hentikan langkah saat ini dan kirim pesan yang menunggu sekarang",
+  "The model has read it already.": "Model sudah membacanya.",
 };
